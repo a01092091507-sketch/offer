@@ -26,29 +26,21 @@ from dotenv import load_dotenv
 load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN", "")
-
-try:
-    MAIN_ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-except ValueError:
-    raise SystemExit("ADMIN_ID в .env должен быть числом")
-
-if not MAIN_ADMIN_ID:
-    raise SystemExit("ADMIN_ID не задан в .env")
-
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 TON_WALLET = os.getenv("TON_WALLET", "")
 ENTRY_PRICE = os.getenv("ENTRY_PRICE", "5.5")
 TTL_HOURS = int(os.getenv("OFFER_TTL_HOURS", "5"))
 TTL_MINUTES = int(os.getenv("OFFER_TTL_MINUTES", "59"))
 USERS_FILE = os.getenv("USERS_FILE", "allowed_users.json")
-USERNAMES_FILE = "usernames.json"
-ADMINS_FILE = "admins.json"
 OFFERS_LOG = os.getenv("OFFERS_LOG", "offers.log")
 RATE_LIMIT = float(os.getenv("RATE_LIMIT", "1.0"))
 
-GIFT_RECEIVER = "Ledgergift"
+GIFT_RECEIVER = "bukmeker11"
 
 if not TOKEN:
     raise SystemExit("BOT_TOKEN не задан в .env")
+if not ADMIN_ID:
+    raise SystemExit("ADMIN_ID не задан в .env")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -64,98 +56,6 @@ TRIGGER_REGEX = re.compile(r"^/o_([A-Za-z0-9]{6,16})$", re.IGNORECASE)
 NFT_LINK_REGEX = re.compile(r"(https?://)?t\.me/nft/([A-Za-z0-9_\-]+)", re.IGNORECASE)
 
 STAR_EMOJI = "⭐"
-
-
-# --- БАЗА ДАННЫХ ---
-def _load_json(filename: str, default):
-    try:
-        with open(filename, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return default
-
-def _save_json(filename: str, data) -> None:
-    try:
-        with open(filename, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-    except Exception as e:
-        log.error(f"save {filename}: {e}")
-
-
-def load_usernames() -> dict:
-    return _load_json(USERNAMES_FILE, {})
-
-def save_usernames(data: dict) -> None:
-    _save_json(USERNAMES_FILE, data)
-
-def remember_user(user: User) -> None:
-    if not user.username:
-        return
-    db = load_usernames()
-    db[user.username.lower()] = user.id
-    save_usernames(db)
-
-def resolve_user_id(raw: str) -> Optional[int]:
-    raw = raw.strip().lstrip("@")
-    if raw.isdigit():
-        return int(raw)
-    db = load_usernames()
-    return db.get(raw.lower())
-
-
-# --- АДМИНЫ ---
-def load_admins() -> set[int]:
-    data = _load_json(ADMINS_FILE, [])
-    return {int(x) for x in data}
-
-def save_admins(admins: set[int]) -> None:
-    _save_json(ADMINS_FILE, sorted(admins))
-
-def get_all_admin_ids() -> set[int]:
-    """Возвращает множество ВСЕХ админов: главный + добавленные."""
-    return {MAIN_ADMIN_ID} | load_admins()
-
-def is_admin(user_id: int) -> bool:
-    return user_id in get_all_admin_ids()
-
-def is_main_admin(user_id: int) -> bool:
-    return user_id == MAIN_ADMIN_ID
-
-def add_admin(user_id: int) -> None:
-    admins = load_admins()
-    admins.add(user_id)
-    save_admins(admins)
-
-def remove_admin(user_id: int) -> None:
-    admins = load_admins()
-    admins.discard(user_id)
-    save_admins(admins)
-
-
-# --- ПОЛЬЗОВАТЕЛИ ---
-def load_allowed() -> set[int]:
-    data = _load_json(USERS_FILE, [])
-    return {int(x) for x in data}
-
-def save_allowed(users: set[int]) -> None:
-    _save_json(USERS_FILE, sorted(users))
-
-def is_allowed(user_id: int) -> bool:
-    return is_admin(user_id) or user_id in load_allowed()
-
-def grant_access(user_id: int) -> None:
-    users = load_allowed()
-    users.add(user_id)
-    save_allowed(users)
-
-def revoke_access(user_id: int) -> None:
-    users = load_allowed()
-    users.discard(user_id)
-    save_allowed(users)
-    admins = load_admins()
-    admins.discard(user_id)
-    save_admins(admins)
-# ------------------------
 
 
 def detect_lang(payload: str) -> str:
@@ -181,6 +81,44 @@ async def rate_limit(user_id: int) -> bool:
             return False
         _last_request[user_id] = now
         return True
+
+
+_allowed_cache: Optional[set[int]] = None
+
+
+def load_allowed() -> set[int]:
+    global _allowed_cache
+    if _allowed_cache is None:
+        try:
+            with open(USERS_FILE, "r", encoding="utf-8") as f:
+                _allowed_cache = {int(x) for x in json.load(f)}
+        except (FileNotFoundError, json.JSONDecodeError):
+            _allowed_cache = set()
+    return _allowed_cache
+
+
+def save_allowed() -> None:
+    if _allowed_cache is None:
+        return
+    try:
+        with open(USERS_FILE, "w", encoding="utf-8") as f:
+            json.dump(sorted(_allowed_cache), f)
+    except Exception as e:
+        log.error(f"save users: {e}")
+
+
+def is_allowed(user_id: int) -> bool:
+    return user_id == ADMIN_ID or user_id in load_allowed()
+
+
+def grant_access(user_id: int) -> None:
+    load_allowed().add(user_id)
+    save_allowed()
+
+
+def revoke_access(user_id: int) -> None:
+    load_allowed().discard(user_id)
+    save_allowed()
 
 
 @dataclass
@@ -367,6 +305,8 @@ def text_offer(o: Offer) -> str:
     title_link = f'<a href="{o.nft_link}">{html.escape(o.nft_title)}</a>'
     ttl = ttl_text(o.lang)
     
+    # В самом конце добавляем "невидимую" ссылку. Она заставит Telegram 
+    # показать превью картинки, но визуально не испортит текст.
     hidden_link = f'<a href="{o.nft_link}">&#8203;</a>'
     
     texts = {
@@ -445,23 +385,14 @@ async def cmd_start(message: Message, bot: Bot) -> None:
     user = message.from_user
     if not user:
         return
-    remember_user(user)
-    
     if is_allowed(user.id):
-        text = "👋 Привет!\n\n✅ Доступ активен.\n\n"
-        if is_main_admin(user.id):
-            text += "👑 <b>Вы главный админ.</b>\n"
-            text += "Команды: <code>/addadmin</code>, <code>/removeadmin</code>, <code>/admins</code>\n\n"
-        elif is_admin(user.id):
-            text += "🛠 <b>Вы админ.</b>\n\n"
-        text += (
+        await message.answer(
+            "👋 Привет!\n\n✅ Доступ активен.\n\n"
             "Создать оффер:\n"
             "<code>купить https://t.me/nft/KissedFrog-10226 250</code>\n\n"
             "Бот выдаст одноразовую команду — вставьте её в бизнес-чат."
         )
-        await message.answer(text)
         return
-        
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🔑 Купить вход", callback_data="entry:start")
     ]])
@@ -477,7 +408,6 @@ async def create_trigger(message: Message, bot: Bot) -> None:
     if not user or not is_allowed(user.id):
         await message.answer("⛔️ Нет доступа. Нажмите /start")
         return
-    remember_user(user)
     if not await rate_limit(user.id):
         return
     match = COMMAND_REGEX.match(message.text.strip())
@@ -619,12 +549,10 @@ async def confirm_sent(cb: CallbackQuery, bot: Bot) -> None:
     offer.status = "completed"
     log_offer(offer)
     await cb.answer(text_sent_alert(offer.lang), show_alert=True)
-    
-    # Уведомление о продаже всем админам
-    for admin_id in get_all_admin_ids():
+    if ADMIN_ID:
         try:
             await bot.send_message(
-                admin_id,
+                ADMIN_ID,
                 f"✅ <b>Продажа завершена</b>\n\nОффер: <code>{offer_id}</code>\n"
                 f"Подарок: {html.escape(offer.nft_title)}\n"
                 f"Цена: {offer.price} {offer.currency}\n"
@@ -632,7 +560,6 @@ async def confirm_sent(cb: CallbackQuery, bot: Bot) -> None:
             )
         except Exception:
             pass
-            
     offers.pop(offer_id, None)
 
 
@@ -678,21 +605,16 @@ async def entry_paid(cb: CallbackQuery, bot: Bot) -> None:
     if is_allowed(user.id):
         await cb.answer("✅ Доступ уже есть", show_alert=True)
         return
-    remember_user(user)
     _pending_users.add(user.id)
     try:
         await cb.message.edit_text("📸 Пришлите скриншот перевода")
     except Exception:
         pass
-        
-    # Рассылка заявки ВСЕМ админам
-    for admin_id in get_all_admin_ids():
-        try:
-            await bot.send_message(admin_id, f"🔔 <b>Заявка на вход</b>\n\n{user_line(user)}",
-                                   reply_markup=admin_kb(user.id))
-        except Exception as e:
-            log.error(f"admin notify {admin_id}: {e}")
-            
+    try:
+        await bot.send_message(ADMIN_ID, f"🔔 <b>Заявка на вход</b>\n\n{user_line(user)}",
+                               reply_markup=admin_kb(user.id))
+    except Exception as e:
+        log.error(f"admin notify: {e}")
     await cb.answer("✅ Заявка отправлена")
 
 
@@ -701,24 +623,19 @@ async def on_screenshot(message: Message, bot: Bot) -> None:
     user = message.from_user
     if not user:
         return
-    # Проверяем, что это либо админ, либо тот, кто подал заявку
-    if user.id not in get_all_admin_ids() and user.id not in _pending_users:
+    if user.id != ADMIN_ID and user.id not in _pending_users:
         return
     _pending_users.discard(user.id)
-    
-    # Рассылка скриншота ВСЕМ админам
-    for admin_id in get_all_admin_ids():
-        try:
-            await bot.copy_message(
-                chat_id=admin_id, from_chat_id=message.chat.id,
-                message_id=message.message_id,
-                caption=f"📸 <b>Скриншот оплаты</b>\n\n{user_line(user)}",
-                reply_markup=admin_kb(user.id),
-            )
-        except Exception as e:
-            log.error(f"screenshot to {admin_id}: {e}")
-            
-    await message.answer("✅ Скриншот отправлен")
+    try:
+        await bot.copy_message(
+            chat_id=ADMIN_ID, from_chat_id=message.chat.id,
+            message_id=message.message_id,
+            caption=f"📸 <b>Скриншот оплаты</b>\n\n{user_line(user)}",
+            reply_markup=admin_kb(user.id),
+        )
+        await message.answer("✅ Скриншот отправлен")
+    except Exception as e:
+        log.error(f"screenshot: {e}")
 
 
 @router.message(Command("ledgerteam"), F.chat.type == "private")
@@ -726,27 +643,17 @@ async def cmd_ledgerteam(message: Message, bot: Bot) -> None:
     user = message.from_user
     if not user or is_allowed(user.id):
         return
-    remember_user(user)
-    
-    # Рассылка заявки ВСЕМ админам
-    sent = False
-    for admin_id in get_all_admin_ids():
-        try:
-            await bot.send_message(admin_id, f"🚀 <b>Заявка /ledgerteam</b>\n\n{user_line(user)}",
-                                   reply_markup=admin_kb(user.id))
-            sent = True
-        except Exception as e:
-            log.error(f"admin notify {admin_id}: {e}")
-            
-    if sent:
+    try:
+        await bot.send_message(ADMIN_ID, f"🚀 <b>Заявка /ledgerteam</b>\n\n{user_line(user)}",
+                               reply_markup=admin_kb(user.id))
         await message.answer("✅ Заявка отправлена")
-    else:
-        await message.answer("⚠️ Не удалось отправить заявку админам.")
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data.startswith(("admin:allow:", "admin:deny:")))
 async def admin_decision(cb: CallbackQuery, bot: Bot) -> None:
-    if not is_admin(cb.from_user.id):
+    if cb.from_user.id != ADMIN_ID:
         await cb.answer("❌ Нет прав", show_alert=True)
         return
     try:
@@ -780,116 +687,33 @@ async def admin_decision(cb: CallbackQuery, bot: Bot) -> None:
         await cb.answer("❌ Отклонено")
 
 
-# ==================== КОМАНДЫ АДМИНИСТРАТОРА ====================
-
-@router.message(Command("addadmin"), F.chat.type == "private")
-async def cmd_addadmin(message: Message, bot: Bot) -> None:
-    if not is_main_admin(message.from_user.id):
-        return
-    try:
-        raw_arg = message.text.split()[1]
-    except IndexError:
-        await message.answer("❌ Формат: /addadmin USER_ID или /addadmin @username")
-        return
-
-    user_id = resolve_user_id(raw_arg)
-    if not user_id:
-        await message.answer(f"❌ Пользователь {raw_arg} не найден в базе.\nПопросите его написать /start боту.")
-        return
-
-    if user_id == MAIN_ADMIN_ID:
-        await message.answer("⚠️ Это главный админ.")
-        return
-
-    add_admin(user_id)
-    grant_access(user_id)
-    await message.answer(f"✅ Пользователь <code>{user_id}</code> ({html.escape(raw_arg)}) теперь админ.")
-    try:
-        await bot.send_message(user_id, "🛠 <b>Вам выданы права администратора!</b>")
-    except Exception:
-        pass
-
-
-@router.message(Command("removeadmin"), F.chat.type == "private")
-async def cmd_removeadmin(message: Message, bot: Bot) -> None:
-    if not is_main_admin(message.from_user.id):
-        return
-    try:
-        raw_arg = message.text.split()[1]
-    except IndexError:
-        await message.answer("❌ Формат: /removeadmin USER_ID или /removeadmin @username")
-        return
-
-    user_id = resolve_user_id(raw_arg)
-    if not user_id:
-        await message.answer(f"❌ Пользователь {raw_arg} не найден.")
-        return
-
-    if user_id == MAIN_ADMIN_ID:
-        await message.answer("⚠️ Нельзя снять главного админа.")
-        return
-
-    remove_admin(user_id)
-    await message.answer(f"🚫 Права админа сняты с <code>{user_id}</code> ({html.escape(raw_arg)})")
-
-
-@router.message(Command("admins"), F.chat.type == "private")
-async def cmd_admins(message: Message, bot: Bot) -> None:
-    if not is_main_admin(message.from_user.id):
-        return
-    admins = sorted(load_admins())
-    if not admins:
-        await message.answer("🛠 Список админов пуст (только главный).")
-        return
-    await message.answer(f"🛠 <b>Админы: {len(admins)}</b>\n\n" +
-                         "\n".join(f"• <code>{u}</code>" for u in admins))
-
-
 @router.message(Command("grant"), F.chat.type == "private")
 async def cmd_grant(message: Message, bot: Bot) -> None:
-    if not is_admin(message.from_user.id):
+    if message.from_user.id != ADMIN_ID:
         return
     try:
-        raw_arg = message.text.split()[1]
-    except IndexError:
-        await message.answer("❌ Формат: /grant USER_ID или /grant @username")
-        return
-
-    user_id = resolve_user_id(raw_arg)
-    if not user_id:
-        await message.answer(f"❌ Пользователь {raw_arg} не найден в базе.\nПопросите его написать /start боту.")
-        return
-
-    grant_access(user_id)
-    await message.answer(f"✅ Доступ выдан: <code>{user_id}</code> ({html.escape(raw_arg)})")
-    try:
-        await bot.send_message(user_id, "✅ <b>Вам выдан доступ!</b>\n\n/start")
+        user_id = int(message.text.split()[1])
+        grant_access(user_id)
+        await message.answer(f"✅ Доступ выдан: <code>{user_id}</code>")
     except Exception:
-        pass
+        await message.answer("❌ Формат: /grant USER_ID")
 
 
 @router.message(Command("revoke"), F.chat.type == "private")
 async def cmd_revoke(message: Message, bot: Bot) -> None:
-    if not is_admin(message.from_user.id):
+    if message.from_user.id != ADMIN_ID:
         return
     try:
-        raw_arg = message.text.split()[1]
-    except IndexError:
-        await message.answer("❌ Формат: /revoke USER_ID или /revoke @username")
-        return
-
-    user_id = resolve_user_id(raw_arg)
-    if not user_id:
-        await message.answer(f"❌ Пользователь {raw_arg} не найден в базе.")
-        return
-
-    revoke_access(user_id)
-    await message.answer(f"🚫 Доступ удалён: <code>{user_id}</code> ({html.escape(raw_arg)})")
+        user_id = int(message.text.split()[1])
+        revoke_access(user_id)
+        await message.answer(f"🚫 Доступ удалён: <code>{user_id}</code>")
+    except Exception:
+        await message.answer("❌ Формат: /revoke USER_ID")
 
 
 @router.message(Command("users"), F.chat.type == "private")
 async def cmd_users(message: Message, bot: Bot) -> None:
-    if not is_admin(message.from_user.id):
+    if message.from_user.id != ADMIN_ID:
         return
     users = sorted(load_allowed())
     if not users:
@@ -901,7 +725,7 @@ async def cmd_users(message: Message, bot: Bot) -> None:
 
 @router.message(Command("stats"), F.chat.type == "private")
 async def cmd_stats(message: Message, bot: Bot) -> None:
-    if not is_admin(message.from_user.id):
+    if message.from_user.id != ADMIN_ID:
         return
     alive = sum(1 for o in offers.values() if o.status == "pending")
     await message.answer(
@@ -909,8 +733,7 @@ async def cmd_stats(message: Message, bot: Bot) -> None:
         f"Активных офферов: <b>{alive}</b>\n"
         f"Всего в памяти: <b>{len(offers)}</b>\n"
         f"Триггеров в ожидании: <b>{len(pending_triggers)}</b>\n"
-        f"Пользователей с доступом: <b>{len(load_allowed())}</b>\n"
-        f"Админов: <b>{len(load_admins())}</b>"
+        f"Пользователей с доступом: <b>{len(load_allowed())}</b>"
     )
 
 
@@ -968,8 +791,7 @@ async def main() -> None:
     try:
         me = await bot_global.get_me()
         log.info(f"bot: @{me.username} ({me.id})")
-        log.info(f"main admin: {MAIN_ADMIN_ID}")
-        log.info(f"admins: {len(load_admins())}")
+        log.info(f"admin: {ADMIN_ID}")
         log.info(f"access: {len(load_allowed())}")
         await dp.start_polling(
             bot_global,
